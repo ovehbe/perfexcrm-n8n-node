@@ -254,6 +254,9 @@ class Customers extends REST_Controller {
             if ($output > 0 && !empty($output)) {
                 // success
                 $message = array('status' => TRUE, 'message' => 'Client add successful.');
+                if ($this->input->get_request_header('X-Perfex-Return-Id') === '1') {
+                    $message['customer_id'] = $output;
+                }
                 $this->response($message, REST_Controller::HTTP_OK);
             } else {
                 // error

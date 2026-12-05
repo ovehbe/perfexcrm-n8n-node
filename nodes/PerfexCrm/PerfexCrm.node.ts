@@ -13,6 +13,9 @@ import {
 	buildAddressData,
 	calculateInvoiceTotals,
 } from './GenericFunctions';
+import { listRecords } from './CompleteLookup';
+import { safeCreate } from './SafeCreate';
+import { exactTransactionId, exactVat, invoiceFilters, safeOptions } from './SafeOptions';
 
 export class PerfexCrm implements INodeType {
 	description: INodeTypeDescription = {
@@ -399,6 +402,7 @@ export class PerfexCrm implements INodeType {
 						default: '',
 						description: 'Filter customers by VAT number (partial match)',
 					},
+					exactVat,
 					{
 						displayName: 'Sort By',
 						name: 'sortBy',
@@ -616,6 +620,7 @@ export class PerfexCrm implements INodeType {
 					},
 				},
 				options: [
+					...invoiceFilters,
 					{
 						displayName: 'Limit',
 						name: 'limit',
@@ -657,6 +662,7 @@ export class PerfexCrm implements INodeType {
 					},
 				},
 				options: [
+					...invoiceFilters,
 					{
 						displayName: 'Limit',
 						name: 'limit',
@@ -1135,6 +1141,7 @@ export class PerfexCrm implements INodeType {
 						default: '',
 						description: 'Filter payments by search query (payment ID, transaction ID, etc.)',
 					},
+					exactTransactionId,
 					{
 						displayName: 'Filter by Invoice ID',
 						name: 'invoiceid',
@@ -1246,6 +1253,7 @@ export class PerfexCrm implements INodeType {
 					},
 				],
 			},
+			...safeOptions,
 		],
 	};
 
@@ -1260,6 +1268,7 @@ export class PerfexCrm implements INodeType {
 				let responseData: IDataObject | IDataObject[] = {};
 				const credentials = await this.getCredentials('perfexCrmApi');
 				const baseUrl = credentials.baseUrl as string;
+				const createMode = operation === 'create' ? this.getNodeParameter('createMode', i, 'legacy') as string : 'legacy';
 
 				// ============ CUSTOMER ============
 				if (resource === 'customer') {
@@ -1270,7 +1279,7 @@ export class PerfexCrm implements INodeType {
 
 					if (operation === 'getAll') {
 						const options = this.getNodeParameter('customerGetAllOptions', i) as IDataObject;
-						let allCustomers = await perfexCrmApiRequestAllItems.call(this, 'GET', '/customers') as IDataObject[];
+						let allCustomers = await listRecords(this, 'customer', baseUrl, '/customers', i, options);
 						
 						// Filter by phone number if provided
 						if (options.phonenumber) {
@@ -1316,11 +1325,7 @@ export class PerfexCrm implements INodeType {
 
 					if (operation === 'search') {
 						const searchQuery = this.getNodeParameter('searchQuery', i) as string;
-						responseData = await perfexCrmApiRequestAllItems.call(
-							this,
-							'GET',
-							`/customers/search/${encodeURIComponent(searchQuery)}`,
-						);
+						responseData = await listRecords(this, 'customer', baseUrl, `/customers/search/${encodeURIComponent(searchQuery)}`, i);
 					}
 
 					if (operation === 'create') {
@@ -1364,27 +1369,19 @@ export class PerfexCrm implements INodeType {
 							Object.assign(body, shippingAddress);
 						}
 
-						const createResponse = await perfexCrmApiRequest.call(this, 'POST', '/customers', body);
+						if (createMode !== 'legacy') {
+							responseData = await safeCreate(this, 'customer', baseUrl, body, createMode, i);
+						} else {
+							const createResponse = await perfexCrmApiRequest.call(this, 'POST', '/customers', body);
 						
-						// After creating, search for the customer to get their ID
-						const searchResults = await perfexCrmApiRequestAllItems.call(
-							this,
-							'GET',
-							`/customers/search/${encodeURIComponent(company)}`,
-						) as IDataObject[];
-						
-						// Find the matching customer (most recent one with exact company name)
-						const createdCustomer = searchResults.find(c => c.company === company);
-						
-						if (createdCustomer) {
-							responseData = {
+							const searchResults = await perfexCrmApiRequestAllItems.call(this, 'GET', `/customers/search/${encodeURIComponent(company)}`);
+							const createdCustomer = searchResults.find(c => c.company === company);
+							responseData = createdCustomer ? {
 								...createResponse as IDataObject,
 								userid: createdCustomer.userid,
 								customerId: createdCustomer.userid,
 								customer: createdCustomer,
-							};
-						} else {
-							responseData = createResponse;
+							} : createResponse;
 						}
 					}
 
@@ -1470,7 +1467,7 @@ export class PerfexCrm implements INodeType {
 
 					if (operation === 'getAll') {
 						const options = this.getNodeParameter('invoiceGetAllOptions', i) as IDataObject;
-						let allInvoices = await perfexCrmApiRequestAllItems.call(this, 'GET', '/invoices') as IDataObject[];
+						let allInvoices = await listRecords(this, 'invoice', baseUrl, '/invoices', i, options);
 						
 						// Filter by customer ID if provided
 						if (options.clientid) {
@@ -1515,11 +1512,7 @@ export class PerfexCrm implements INodeType {
 						const searchQuery = this.getNodeParameter('searchQuery', i) as string;
 						const options = this.getNodeParameter('invoiceSearchOptions', i) as IDataObject;
 						
-						let searchResults = await perfexCrmApiRequestAllItems.call(
-							this,
-							'GET',
-							`/invoices/search/${encodeURIComponent(searchQuery)}`,
-						) as IDataObject[];
+						let searchResults = await listRecords(this, 'invoice', baseUrl, `/invoices/search/${encodeURIComponent(searchQuery)}`, i, options);
 						
 						// Sort results
 						const sortBy = (options.sortBy as string) || 'id_desc';
@@ -1567,7 +1560,7 @@ export class PerfexCrm implements INodeType {
 
 						// Get invoice number - auto-generate if not provided
 						let invoiceNumber = (additionalFields.number as string) || '';
-						if (!invoiceNumber) {
+						if (!invoiceNumber && createMode === 'legacy') {
 							// Get all invoices to find the highest number
 							const allInvoices = await perfexCrmApiRequestAllItems.call(this, 'GET', '/invoices') as IDataObject[];
 							
@@ -1665,31 +1658,17 @@ export class PerfexCrm implements INodeType {
 							});
 						}
 
-						const createResponse = await perfexCrmApiRequest.call(this, 'POST', '/invoices', body);
-						
-						// After creating, search for the invoice to get the ID
-						const searchResults = await perfexCrmApiRequestAllItems.call(
-							this,
-							'GET',
-							`/invoices/search/${encodeURIComponent(invoiceNumber)}`,
-						) as IDataObject[];
-						
-						// Find the matching invoice (by number and client)
-						const createdInvoice = searchResults.find(inv => 
-							String(inv.number) === invoiceNumber && String(inv.clientid) === clientid
-						);
-						
-						if (createdInvoice) {
-							responseData = {
-								...createResponse as IDataObject,
-								invoiceId: createdInvoice.id,
-								invoiceNumber: createdInvoice.number,
-								clientid,
-							};
+						if (createMode !== 'legacy') {
+							const customKey = createMode === 'findOrCreate' && this.getNodeParameter('invoiceKey', i, 'adminnote') === 'customField';
+							const fieldId = customKey ? this.getNodeParameter('invoiceKeyFieldId', i, '') as string : undefined;
+							responseData = await safeCreate(this, 'invoice', baseUrl, body, createMode, i, fieldId);
 						} else {
+							const createResponse = await perfexCrmApiRequest.call(this, 'POST', '/invoices', body);
+							const searchResults = await perfexCrmApiRequestAllItems.call(this, 'GET', `/invoices/search/${encodeURIComponent(invoiceNumber)}`);
+							const createdInvoice = searchResults.find(inv => String(inv.number) === invoiceNumber && String(inv.clientid) === clientid);
 							responseData = {
 								...createResponse as IDataObject,
-								invoiceNumber,
+								...(createdInvoice ? { invoiceId: createdInvoice.id, invoiceNumber: createdInvoice.number } : { invoiceNumber }),
 								clientid,
 							};
 						}
@@ -1705,7 +1684,7 @@ export class PerfexCrm implements INodeType {
 
 					if (operation === 'getAll') {
 						const options = this.getNodeParameter('paymentGetAllOptions', i) as IDataObject;
-						let allPayments = await perfexCrmApiRequestAllItems.call(this, 'GET', '/payments') as IDataObject[];
+						let allPayments = await listRecords(this, 'payment', baseUrl, '/payments', i, options);
 						
 						// Filter by invoice ID if provided
 						if (options.invoiceid) {
@@ -1756,11 +1735,7 @@ export class PerfexCrm implements INodeType {
 
 					if (operation === 'search') {
 						const searchQuery = this.getNodeParameter('searchQuery', i) as string;
-						responseData = await perfexCrmApiRequestAllItems.call(
-							this,
-							'GET',
-							`/payments/search/${encodeURIComponent(searchQuery)}`,
-						);
+						responseData = await listRecords(this, 'payment', baseUrl, `/payments/search/${encodeURIComponent(searchQuery)}`, i);
 					}
 
 					if (operation === 'create') {
@@ -1776,10 +1751,9 @@ export class PerfexCrm implements INodeType {
 							...additionalFields,
 						};
 
-						const createResponse = await perfexCrmApiRequest.call(this, 'POST', '/payments', body);
-						
-						// The API returns payment_id in the response
-						responseData = createResponse;
+						responseData = createMode === 'legacy'
+							? await perfexCrmApiRequest.call(this, 'POST', '/payments', body)
+							: await safeCreate(this, 'payment', baseUrl, body, createMode, i);
 					}
 				}
 

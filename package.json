@@ -1,6 +1,6 @@
 {
 	"name": "@ovehbe/n8n-nodes-perfexcrm",
-	"version": "0.1.7",
+	"version": "0.1.8",
 	"description": "n8n node for Perfex CRM - Customers, Invoices, and Payments",
 	"keywords": [
 		"n8n-community-node-package",
@@ -23,6 +23,7 @@
 	"main": "index.js",
 	"scripts": {
 		"build": "tsc && gulp build:icons",
+		"test": "npm run build && node --test tests/*.test.js",
 		"dev": "tsc --watch",
 		"format": "prettier nodes credentials --write",
 		"lint": "eslint nodes credentials",
@@ -54,4 +55,3 @@
 		"n8n-workflow": "*"
 	}
 }
-

@@ -485,6 +485,9 @@ class Invoices extends REST_Controller {
 				
                 // success
                 $message = array('status' => TRUE, 'message' => 'Invoice Added Successfully');
+                if ($this->input->get_request_header('X-Perfex-Return-Id') === '1') {
+                    $message['invoice_id'] = $id;
+                }
                 $this->response($message, REST_Controller::HTTP_OK);
             } else {
                 // error
