@@ -89,6 +89,17 @@ Each invoice item can include:
 - Tax (in format `TaxName|TaxRate`, e.g., `KDV|20.00`)
 - S/N (Serial Number) - custom field
 
+On **Invoice → Create**, **Items Input Mode** defaults to **Fields**. Existing workflows keep their saved item rows. To build a variable number of lines from upstream data, set `itemsInputMode` to `json` and enter an array in `itemsJson`. For example:
+
+```json
+[
+  {"description": "Cable", "quantity": 2, "rate": 3.5, "unit": "ea", "taxName": "VAT|20.00", "serialNumber": "0001"},
+  {"description": "Installation", "longDescription": "On-site setup", "quantity": 1.5, "rate": 10}
+]
+```
+
+If the previous node already supplies lines in that shape under `invoiceLines`, use `{{ $json.invoiceLines }}` in the expression editor (exported workflow: `"itemsJson": "={{ $json.invoiceLines }}"`). JSON text is also accepted. Each invoice needs at least one line; `description` must be nonblank, `quantity` and `rate` must be finite numbers, and optional fields must be strings when supplied. All lines are checked before the invoice is looked up or posted. The selected create mode and its output are unchanged.
+
 #### Invoice Number Auto-Generation
 
 If the Invoice Number field is left blank, the node will automatically get the last invoice number and increment by 1.

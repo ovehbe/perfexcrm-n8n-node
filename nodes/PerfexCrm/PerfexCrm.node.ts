@@ -14,6 +14,7 @@ import {
 	calculateInvoiceTotals,
 } from './GenericFunctions';
 import { listRecords } from './CompleteLookup';
+import { readJsonInvoiceItems } from './InvoiceItems';
 import { safeCreate } from './SafeCreate';
 import { exactTransactionId, exactVat, invoiceFilters, safeOptions } from './SafeOptions';
 
@@ -810,6 +811,24 @@ export class PerfexCrm implements INodeType {
 
 			// Invoice Items
 			{
+				displayName: 'Items Input Mode',
+				name: 'itemsInputMode',
+				type: 'options',
+				noDataExpression: true,
+				default: 'fields',
+				displayOptions: { show: { resource: ['invoice'], operation: ['create'] } },
+				options: [{ name: 'Fields', value: 'fields' }, { name: 'JSON', value: 'json' }],
+			},
+			{
+				displayName: 'Items JSON',
+				name: 'itemsJson',
+				type: 'json',
+				default: '[]',
+				required: true,
+				displayOptions: { show: { resource: ['invoice'], operation: ['create'], itemsInputMode: ['json'] } },
+				description: 'Array of invoice lines, each with a description, numeric quantity, and numeric rate',
+			},
+			{
 				displayName: 'Items',
 				name: 'items',
 				type: 'fixedCollection',
@@ -821,6 +840,7 @@ export class PerfexCrm implements INodeType {
 					show: {
 						resource: ['invoice'],
 						operation: ['create'],
+						itemsInputMode: ['fields'],
 					},
 				},
 				default: {},
@@ -1550,10 +1570,14 @@ export class PerfexCrm implements INodeType {
 						const currency = this.getNodeParameter('currency', i) as string;
 						const billing_street = this.getNodeParameter('billing_street', i) as string;
 						const setPaymentModes = this.getNodeParameter('setPaymentModes', i) as boolean;
-						const itemsData = this.getNodeParameter('items', i) as IDataObject;
+						const mode = this.getNodeParameter('itemsInputMode', i, 'fields');
+						if (mode !== 'fields' && mode !== 'json') {
+							throw new NodeOperationError(this.getNode(), 'Items Input Mode must be fields or json', { itemIndex: i });
+						}
+						const invoiceItems = mode === 'json' ? readJsonInvoiceItems(this, i)
+							: ((this.getNodeParameter('items', i) as IDataObject).itemValues as IDataObject[]) || [];
 						const additionalFields = this.getNodeParameter('invoiceAdditionalFields', i) as IDataObject;
 
-						const invoiceItems = (itemsData.itemValues as IDataObject[]) || [];
 						if (invoiceItems.length === 0) {
 							throw new NodeOperationError(this.getNode(), 'At least one item is required', { itemIndex: i });
 						}
@@ -1599,7 +1623,9 @@ export class PerfexCrm implements INodeType {
 						const discountPercent = (additionalFields.discount_percent as number) || 0;
 						const discountTotal = (additionalFields.discount_total as number) || 0;
 						const adjustment = (additionalFields.adjustment as number) || 0;
-						const { subtotal, total, totalTax } = calculateInvoiceTotals(invoiceItems, discountPercent, discountTotal, adjustment);
+						// Legacy totals default a zero quantity to one. Explicit JSON zeroes contribute nothing.
+						const billableItems = mode === 'json' ? invoiceItems.filter(item => item.quantity !== 0) : invoiceItems;
+						const { subtotal, total, totalTax } = calculateInvoiceTotals(billableItems, discountPercent, discountTotal, adjustment);
 
 						const body: IDataObject = {
 							clientid,

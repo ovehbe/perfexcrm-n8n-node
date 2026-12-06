@@ -40,7 +40,7 @@ async function execute(params, server, continueOnFail = false) {
 
 for (const explicit of [false, true]) {
 	test(`legacy saved parameters, new controls ${explicit ? 'disabled' : 'absent'}`, async () => {
-		const defaults = explicit ? { createMode: 'legacy', completeLookup: false } : {};
+		const defaults = explicit ? { createMode: 'legacy', completeLookup: false, itemsInputMode: 'fields', itemsJson: 'ignored' } : {};
 		const run = (p, responses) => execute({ ...p, ...defaults }, (method, path, opts) => {
 			const [m, u, result, body] = responses.shift();
 			assert.deepEqual([method, path], [m, u]);
@@ -83,6 +83,69 @@ test('exact lookup follows pagination then filters and sorts before limit', asyn
 	});
 	assert.deepEqual(result, [{ userid: '8', vat: '001' }]);
 	assert.deepEqual(calls, ['/customers', '/customers?page=2']);
+});
+
+const dynamicLines = [
+	{ description: 'Cable', quantity: 2, rate: 3.5, longDescription: 'USB', unit: 'ea', taxName: 'VAT|20.00', serialNumber: '0001' },
+	{ description: 'Service', quantity: 1.5, rate: 10 },
+];
+
+test('JSON text and resolved arrays produce the same multi-line request and output as fields', async () => {
+	const run = async (input) => {
+		let body;
+		const output = await execute({ ...invoice, createMode: 'verified', invoiceAdditionalFields: { number: '19', snFieldId: '11' }, ...input }, (method, path, opts) => {
+			assert.deepEqual([method, path], ['POST', '/invoices']);
+			body = opts.body;
+			return ok({ ...success, invoice_id: '42' });
+		});
+		return { body, output };
+	};
+	const expected = await run({ items: { itemValues: dynamicLines } });
+	assert.equal(expected.body['newitems[0][taxname][]'], 'VAT|20.00');
+	assert.equal(expected.body['newitems[0][custom_fields][items][11]'], '0001');
+	assert.equal(expected.body['newitems[1][description]'], 'Service');
+	assert.equal(expected.body['newitems[1][order]'], 2);
+	assert.deepEqual([expected.body.subtotal, expected.body.total_tax, expected.body.total], ['22.00', '1.40', '23.40']);
+	for (const itemsJson of [JSON.stringify(dynamicLines), dynamicLines]) {
+		assert.deepEqual(await run({ itemsInputMode: 'json', itemsJson }), expected);
+	}
+});
+
+test('invalid JSON or an invalid later invoice line fails before contacting Perfex', async () => {
+	for (const [itemsJson, error] of [
+		['not JSON', /JSON/i], ['{}', /array/i], ['[]', /array/i],
+		...[
+			[null, /line 2.*object/i], [{ description: '  ' }, /line 2.*description/i],
+			[{ description: 'a', quantity: '2', rate: 4 }, /line 2.*quantity/i],
+			[{ description: 'a', quantity: 2 }, /line 2.*rate/i],
+			...[ 'longDescription', 'unit', 'taxName', 'serialNumber' ].map(k => [{ ...dynamicLines[0], [k]: false }, new RegExp(`line 2.*${k}`, 'i')]),
+		].map(([line, pattern]) => [JSON.stringify([dynamicLines[0], line]), pattern]),
+		['[{"description":"a","quantity":1,"rate":1e400}]', /line 1.*rate/i],
+	]) {
+		let requests = 0;
+		await assert.rejects(execute({ ...invoice, createMode: 'findOrCreate', itemsInputMode: 'json', itemsJson }, () => { requests++; return ok([]); }), error);
+		assert.equal(requests, 0);
+	}
+});
+
+test('JSON multi-line invoice recovers a lost response and reuses it on replay', async () => {
+	const rows = [];
+	let posts = 0;
+	const p = { ...invoice, createMode: 'findOrCreate', itemsInputMode: 'json', itemsJson: JSON.stringify([
+		...dynamicLines, { description: 'Unused', quantity: 0, rate: 25 },
+	]) };
+	const server = (method, path, { body }) => {
+		assert.equal(path, '/invoices');
+		if (method === 'GET') return ok([...rows]);
+		posts++;
+		assert.equal(body['newitems[2][qty]'], 0);
+		assert.equal(body.total, '23.40');
+		rows.push({ ...body, id: '99' });
+		throw new Error('Lost response');
+	};
+	const [first] = await execute(p, server);
+	const [second] = await execute(p, server);
+	assert.deepEqual([first.invoiceId, first.disposition, second.invoiceId, second.disposition, posts], ['99', 'reconciled', '99', 'existing', 1]);
 });
 
 test('transaction lookup never matches note, prefix, or different case', async () => {
